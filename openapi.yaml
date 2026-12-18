@@ -1,14 +1,29 @@
 openapi: 3.0.3
 info:
   title: SprintBoard API
-  version: 0.1.0
-  description: Дополните спецификацию по docs/requirements.md. Начните до реализации API.
+  version: 1.0.0
+  description: 'Командный трекер задач. Все URL заканчиваются `/`, тела POST/PATCH — JSON-объекты. Аутентификация — cookie
+    `sessionid`; каждый POST, PATCH и DELETE требует заголовок `X-CSRFToken`. Ошибки имеют вид `{"error": "код"}`. Неподдерживаемый
+    метод на существующем маршруте — 405 `method_not_allowed`.'
 servers:
-  - url: http://127.0.0.1:8000
+- url: http://127.0.0.1:8000
+security:
+- sessionAuth: []
+tags:
+- name: service
+- name: auth
+- name: projects
+- name: members
+- name: tasks
+- name: comments
+- name: history
 paths:
   /api/health/:
     get:
       operationId: health
+      summary: Проверка доступности сервера
+      tags:
+      - service
       security: []
       responses:
         '200':
@@ -16,16 +31,1615 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                required: [status]
-                additionalProperties: false
-                properties:
-                  status:
-                    type: string
-                    enum: [ok]
+                $ref: '#/components/schemas/Health'
+  /api/auth/csrf/:
+    get:
+      operationId: getCsrfToken
+      summary: Получить CSRF-токен
+      tags:
+      - auth
+      description: Токен нужно передавать в заголовке `X-CSRFToken` во всех POST, PATCH и DELETE (включая регистрацию и вход).
+        После входа получите свежий токен.
+      security: []
+      responses:
+        '200':
+          description: Токен в теле ответа; cookie `csrftoken` устанавливается одновременно
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CsrfTokenResponse'
+  /api/auth/register/:
+    post:
+      operationId: register
+      summary: Зарегистрироваться
+      tags:
+      - auth
+      description: Сессия не требуется, но CSRF-токен обязателен.
+      parameters:
+      - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Credentials'
+      security: []
+      responses:
+        '201':
+          description: Пользователь создан; вход не выполняется
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '400':
+          description: 'Неверное тело запроса, логин или пароль: `invalid_json`, `invalid_fields`, `invalid_value`, `invalid_password`'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error400'
+        '403':
+          description: Отсутствует или неверен CSRF-токен (`csrf_failed`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error403'
+        '409':
+          description: Логин занят (`username_taken`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error409'
+        '415':
+          description: Content-Type не `application/json` (`unsupported_media_type`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error415'
+  /api/auth/login/:
+    post:
+      operationId: login
+      summary: Войти
+      tags:
+      - auth
+      description: Сессия не требуется, но CSRF-токен обязателен.
+      parameters:
+      - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Credentials'
+      security: []
+      responses:
+        '200':
+          description: Вход выполнен; устанавливается cookie `sessionid`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '400':
+          description: 'Некорректное тело запроса: `invalid_json`, `invalid_fields` или `invalid_value`'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error400'
+        '401':
+          description: Неверные учётные данные (`invalid_credentials`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error401'
+        '403':
+          description: Отсутствует или неверен CSRF-токен (`csrf_failed`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error403'
+        '415':
+          description: Content-Type не `application/json` (`unsupported_media_type`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error415'
+  /api/auth/logout/:
+    post:
+      operationId: logout
+      summary: Выйти
+      tags:
+      - auth
+      parameters:
+      - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '204':
+          description: Сессия завершена
+        '401':
+          description: Нет сессии (`authentication_required`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error401'
+        '403':
+          description: Отсутствует или неверен CSRF-токен (`csrf_failed`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error403'
+  /api/auth/me/:
+    get:
+      operationId: getCurrentUser
+      summary: Текущий пользователь
+      tags:
+      - auth
+      responses:
+        '200':
+          description: Данные пользователя
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '401':
+          description: Нет сессии (`authentication_required`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error401'
+  /api/projects/:
+    get:
+      operationId: listProjects
+      summary: Проекты текущего пользователя
+      tags:
+      - projects
+      parameters:
+      - $ref: '#/components/parameters/Page'
+      - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: Страница проектов (включая архивные), новые первыми
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectPage'
+        '400':
+          description: Неверные параметры страниц или неизвестный/повторяющийся параметр (`invalid_query`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error400'
+        '401':
+          description: Нет сессии (`authentication_required`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error401'
+    post:
+      operationId: createProject
+      summary: Создать проект
+      tags:
+      - projects
+      parameters:
+      - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProjectCreate'
+      responses:
+        '201':
+          description: Проект создан; создатель становится владельцем и участником
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+        '400':
+          description: 'Некорректное тело запроса: `invalid_json`, `invalid_fields` или `invalid_value`'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error400'
+        '401':
+          description: Нет сессии (`authentication_required`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error401'
+        '403':
+          description: Отсутствует или неверен CSRF-токен (`csrf_failed`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error403'
+        '415':
+          description: Content-Type не `application/json` (`unsupported_media_type`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error415'
+  /api/projects/{project_id}/:
+    parameters:
+    - $ref: '#/components/parameters/ProjectId'
+    get:
+      operationId: getProject
+      summary: Получить проект
+      tags:
+      - projects
+      responses:
+        '200':
+          description: Проект
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+        '401':
+          description: Нет сессии (`authentication_required`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error401'
+        '404':
+          description: Проект не существует или пользователь не состоит в нём (`not_found`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error404'
+    patch:
+      operationId: updateProject
+      summary: Изменить проект
+      tags:
+      - projects
+      description: 'Только владелец. Работает и в архивном проекте: можно изменить поля и снять архивирование (`archived=false`).'
+      parameters:
+      - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProjectUpdate'
+      responses:
+        '200':
+          description: Проект после изменения
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Project'
+        '400':
+          description: 'Некорректное тело запроса: `invalid_json`, `invalid_fields` или `invalid_value`; пустое тело — `invalid_fields`'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error400'
+        '401':
+          description: Нет сессии (`authentication_required`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error401'
+        '403':
+          description: Отсутствует или неверен CSRF-токен (`csrf_failed`) или пользователь не владелец (`forbidden`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error403'
+        '404':
+          description: Проект не существует или пользователь не состоит в нём (`not_found`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error404'
+        '415':
+          description: Content-Type не `application/json` (`unsupported_media_type`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error415'
+  /api/projects/{project_id}/members/:
+    parameters:
+    - $ref: '#/components/parameters/ProjectId'
+    get:
+      operationId: listMembers
+      summary: Участники проекта
+      tags:
+      - members
+      parameters:
+      - $ref: '#/components/parameters/Page'
+      - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: Страница участников по возрастанию ID пользователя
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemberPage'
+        '400':
+          description: Неверные параметры страниц или неизвестный/повторяющийся параметр (`invalid_query`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error400'
+        '401':
+          description: Нет сессии (`authentication_required`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error401'
+        '404':
+          description: Проект не существует или пользователь не состоит в нём (`not_found`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error404'
+    post:
+      operationId: addMember
+      summary: Добавить участника по логину
+      tags:
+      - members
+      description: Только владелец.
+      parameters:
+      - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MemberCreate'
+      responses:
+        '201':
+          description: Участник добавлен
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Member'
+        '400':
+          description: 'Некорректное тело запроса: `invalid_json`, `invalid_fields` или `invalid_value`'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error400'
+        '401':
+          description: Нет сессии (`authentication_required`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error401'
+        '403':
+          description: Отсутствует или неверен CSRF-токен (`csrf_failed`) или пользователь не владелец (`forbidden`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error403'
+        '404':
+          description: Проект не существует или пользователь не состоит в нём (`not_found`) или логин не найден (`user_not_found`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error404'
+        '409':
+          description: Пользователь уже участник (`membership_exists`) или Проект в архиве (`project_archived`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error409'
+        '415':
+          description: Content-Type не `application/json` (`unsupported_media_type`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error415'
+  /api/projects/{project_id}/members/{user_id}/:
+    parameters:
+    - $ref: '#/components/parameters/ProjectId'
+    - $ref: '#/components/parameters/UserId'
+    delete:
+      operationId: removeMember
+      summary: Удалить участника
+      tags:
+      - members
+      description: Только владелец.
+      parameters:
+      - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '204':
+          description: Участник удалён
+        '401':
+          description: Нет сессии (`authentication_required`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error401'
+        '403':
+          description: Отсутствует или неверен CSRF-токен (`csrf_failed`) или пользователь не владелец (`forbidden`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error403'
+        '404':
+          description: Проект не существует или пользователь не состоит в нём (`not_found`) или такого участника нет (`not_found`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error404'
+        '409':
+          description: Нельзя удалить владельца (`owner_required`), участник назначен исполнителем (`member_in_use`) или Проект
+            в архиве (`project_archived`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error409'
+  /api/projects/{project_id}/tasks/:
+    parameters:
+    - $ref: '#/components/parameters/ProjectId'
+    get:
+      operationId: listTasks
+      summary: Список задач проекта с фильтрами
+      tags:
+      - tasks
+      description: Все переданные фильтры применяются одновременно (логическое И).
+      parameters:
+      - $ref: '#/components/parameters/Page'
+      - $ref: '#/components/parameters/PageSize'
+      - $ref: '#/components/parameters/FilterStatus'
+      - $ref: '#/components/parameters/FilterPriority'
+      - $ref: '#/components/parameters/FilterAssignee'
+      - $ref: '#/components/parameters/FilterQ'
+      - $ref: '#/components/parameters/FilterOverdue'
+      responses:
+        '200':
+          description: 'Страница задач: `created_at` по убыванию, затем ID по убыванию'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskPage'
+        '400':
+          description: Неверный, повторяющийся или неизвестный query-параметр (`invalid_query`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error400'
+        '401':
+          description: Нет сессии (`authentication_required`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error401'
+        '404':
+          description: Проект не существует или пользователь не состоит в нём (`not_found`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error404'
+    post:
+      operationId: createTask
+      summary: Создать задачу
+      tags:
+      - tasks
+      description: Любой участник. Создатель (`reporter_id`) определяется по сессии.
+      parameters:
+      - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskCreate'
+      responses:
+        '201':
+          description: Задача создана со статусом `todo`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Task'
+        '400':
+          description: 'Некорректное тело запроса: `invalid_json`, `invalid_fields` или `invalid_value` или исполнитель не
+            участник проекта (`invalid_assignee`)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error400'
+        '401':
+          description: Нет сессии (`authentication_required`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error401'
+        '403':
+          description: Отсутствует или неверен CSRF-токен (`csrf_failed`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error403'
+        '404':
+          description: Проект не существует или пользователь не состоит в нём (`not_found`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error404'
+        '409':
+          description: Проект в архиве (`project_archived`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error409'
+        '415':
+          description: Content-Type не `application/json` (`unsupported_media_type`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error415'
+  /api/projects/{project_id}/summary/:
+    parameters:
+    - $ref: '#/components/parameters/ProjectId'
+    get:
+      operationId: getProjectSummary
+      summary: Сводка по задачам проекта
+      tags:
+      - projects
+      responses:
+        '200':
+          description: Количество задач
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Summary'
+        '400':
+          description: 'Передан query-параметр (`invalid_query`): на сводке они не предусмотрены'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error400'
+        '401':
+          description: Нет сессии (`authentication_required`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error401'
+        '404':
+          description: Проект не существует или пользователь не состоит в нём (`not_found`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error404'
+  /api/tasks/{task_id}/:
+    parameters:
+    - $ref: '#/components/parameters/TaskId'
+    get:
+      operationId: getTask
+      summary: Получить задачу
+      tags:
+      - tasks
+      responses:
+        '200':
+          description: Задача
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Task'
+        '401':
+          description: Нет сессии (`authentication_required`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error401'
+        '404':
+          description: Задача не существует или пользователь не состоит в её проекте (`not_found`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error404'
+    patch:
+      operationId: updateTask
+      summary: Изменить задачу
+      tags:
+      - tasks
+      description: Любой участник. Статус меняется только через `transition`. Ошибка в одном поле отменяет весь запрос.
+      parameters:
+      - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaskUpdate'
+      responses:
+        '200':
+          description: Задача; если значения не изменились, возвращается без изменений и без события истории
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Task'
+        '400':
+          description: 'Некорректное тело запроса: `invalid_json`, `invalid_fields` или `invalid_value` (пустое тело — `invalid_fields`)
+            или исполнитель не участник проекта (`invalid_assignee`)'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error400'
+        '401':
+          description: Нет сессии (`authentication_required`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error401'
+        '403':
+          description: Отсутствует или неверен CSRF-токен (`csrf_failed`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error403'
+        '404':
+          description: Задача не существует или пользователь не состоит в её проекте (`not_found`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error404'
+        '409':
+          description: Проект в архиве (`project_archived`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error409'
+        '415':
+          description: Content-Type не `application/json` (`unsupported_media_type`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error415'
+    delete:
+      operationId: deleteTask
+      summary: Удалить задачу
+      tags:
+      - tasks
+      description: Владелец проекта или создатель задачи (пока он состоит в проекте).
+      parameters:
+      - $ref: '#/components/parameters/CsrfToken'
+      responses:
+        '204':
+          description: Задача удалена вместе с комментариями и историей
+        '401':
+          description: Нет сессии (`authentication_required`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error401'
+        '403':
+          description: Отсутствует или неверен CSRF-токен (`csrf_failed`) или пользователь не владелец проекта и не создатель
+            задачи (`forbidden`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error403'
+        '404':
+          description: Задача не существует или пользователь не состоит в её проекте (`not_found`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error404'
+        '409':
+          description: Проект в архиве (`project_archived`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error409'
+  /api/tasks/{task_id}/transition/:
+    parameters:
+    - $ref: '#/components/parameters/TaskId'
+    post:
+      operationId: transitionTask
+      summary: Изменить статус задачи
+      tags:
+      - tasks
+      description: 'Допустимые переходы: `todo`→`in_progress`; `in_progress`→`todo`|`review`; `review`→`in_progress`|`done`;
+        `done`→`todo`.'
+      parameters:
+      - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Transition'
+      responses:
+        '200':
+          description: Задача с новым статусом
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Task'
+        '400':
+          description: 'Некорректное тело запроса: `invalid_json`, `invalid_fields` или `invalid_value`'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error400'
+        '401':
+          description: Нет сессии (`authentication_required`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error401'
+        '403':
+          description: Отсутствует или неверен CSRF-токен (`csrf_failed`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error403'
+        '404':
+          description: Задача не существует или пользователь не состоит в её проекте (`not_found`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error404'
+        '409':
+          description: Переход запрещён (`invalid_transition`), включая переход в текущий статус, или Проект в архиве (`project_archived`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error409'
+        '415':
+          description: Content-Type не `application/json` (`unsupported_media_type`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error415'
+  /api/tasks/{task_id}/comments/:
+    parameters:
+    - $ref: '#/components/parameters/TaskId'
+    get:
+      operationId: listComments
+      summary: Комментарии задачи
+      tags:
+      - comments
+      parameters:
+      - $ref: '#/components/parameters/Page'
+      - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: Страница комментариев от старых к новым
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommentPage'
+        '400':
+          description: Неверные параметры страниц или неизвестный/повторяющийся параметр (`invalid_query`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error400'
+        '401':
+          description: Нет сессии (`authentication_required`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error401'
+        '404':
+          description: Задача не существует или пользователь не состоит в её проекте (`not_found`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error404'
+    post:
+      operationId: addComment
+      summary: Добавить комментарий
+      tags:
+      - comments
+      parameters:
+      - $ref: '#/components/parameters/CsrfToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CommentCreate'
+      responses:
+        '201':
+          description: Комментарий создан; автор определяется по сессии
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Comment'
+        '400':
+          description: 'Некорректное тело запроса: `invalid_json`, `invalid_fields` или `invalid_value`'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error400'
+        '401':
+          description: Нет сессии (`authentication_required`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error401'
+        '403':
+          description: Отсутствует или неверен CSRF-токен (`csrf_failed`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error403'
+        '404':
+          description: Задача не существует или пользователь не состоит в её проекте (`not_found`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error404'
+        '409':
+          description: Проект в архиве (`project_archived`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error409'
+        '415':
+          description: Content-Type не `application/json` (`unsupported_media_type`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error415'
+  /api/tasks/{task_id}/history/:
+    parameters:
+    - $ref: '#/components/parameters/TaskId'
+    get:
+      operationId: listTaskHistory
+      summary: История задачи
+      tags:
+      - history
+      description: 'Только чтение: создать событие через API нельзя.'
+      parameters:
+      - $ref: '#/components/parameters/Page'
+      - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: Страница событий от старых к новым
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaskEventPage'
+        '400':
+          description: Неверные параметры страниц или неизвестный/повторяющийся параметр (`invalid_query`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error400'
+        '401':
+          description: Нет сессии (`authentication_required`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error401'
+        '404':
+          description: Задача не существует или пользователь не состоит в её проекте (`not_found`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error404'
 components:
   securitySchemes:
     sessionAuth:
       type: apiKey
       in: cookie
       name: sessionid
+  parameters:
+    CsrfToken:
+      name: X-CSRFToken
+      in: header
+      required: true
+      description: CSRF-токен из `GET /api/auth/csrf/`; cookie `csrftoken` должна быть передана вместе с ним
+      schema:
+        type: string
+    ProjectId:
+      name: project_id
+      in: path
+      required: true
+      description: ID проекта
+      schema:
+        type: integer
+        format: int64
+        minimum: 1
+    TaskId:
+      name: task_id
+      in: path
+      required: true
+      description: ID задачи
+      schema:
+        type: integer
+        format: int64
+        minimum: 1
+    UserId:
+      name: user_id
+      in: path
+      required: true
+      description: ID пользователя
+      schema:
+        type: integer
+        format: int64
+        minimum: 1
+    Page:
+      name: page
+      in: query
+      required: false
+      description: Номер страницы
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 999999999
+        default: 1
+    PageSize:
+      name: page_size
+      in: query
+      required: false
+      description: Размер страницы
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    FilterStatus:
+      name: status
+      in: query
+      required: false
+      description: Статус задачи
+      schema:
+        type: string
+        enum:
+        - todo
+        - in_progress
+        - review
+        - done
+    FilterPriority:
+      name: priority
+      in: query
+      required: false
+      description: Приоритет задачи
+      schema:
+        type: string
+        enum:
+        - low
+        - medium
+        - high
+    FilterAssignee:
+      name: assignee_id
+      in: query
+      required: false
+      description: ID исполнителя; если назначений нет, список пуст
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 999999999
+    FilterQ:
+      name: q
+      in: query
+      required: false
+      description: Поиск подстроки в заголовке или описании (после обрезки пробелов — от 1 до 200 символов)
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 200
+    FilterOverdue:
+      name: overdue
+      in: query
+      required: false
+      description: '`true` — только просроченные, `false` — все непросроченные'
+      schema:
+        type: string
+        enum:
+        - 'true'
+        - 'false'
+  schemas:
+    Health:
+      type: object
+      additionalProperties: false
+      properties:
+        status:
+          type: string
+          enum:
+          - ok
+      required:
+      - status
+    CsrfTokenResponse:
+      type: object
+      additionalProperties: false
+      properties:
+        csrfToken:
+          type: string
+      required:
+      - csrfToken
+    User:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: integer
+          format: int64
+          minimum: 1
+        username:
+          type: string
+      required:
+      - id
+      - username
+    Credentials:
+      type: object
+      additionalProperties: false
+      properties:
+        username:
+          type: string
+          pattern: ^[A-Za-z0-9_.-]{3,30}$
+          description: '3–30 символов: латинские буквы, цифры, `_`, `.`, `-`; регистр учитывается'
+        password:
+          type: string
+          minLength: 8
+          maxLength: 128
+          format: password
+      required:
+      - username
+      - password
+    Project:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: integer
+          format: int64
+          minimum: 1
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        description:
+          type: string
+          maxLength: 2000
+        owner_id:
+          type: integer
+          format: int64
+          minimum: 1
+        archived:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+          description: ISO 8601 с часовым поясом (UTC)
+      required:
+      - id
+      - name
+      - description
+      - owner_id
+      - archived
+      - created_at
+    ProjectCreate:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        description:
+          type: string
+          maxLength: 2000
+          default: ''
+      required:
+      - name
+    ProjectUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        description:
+          type: string
+          maxLength: 2000
+        archived:
+          type: boolean
+      minProperties: 1
+    Member:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: integer
+          format: int64
+          minimum: 1
+          description: ID пользователя
+        username:
+          type: string
+        role:
+          type: string
+          enum:
+          - owner
+          - member
+      required:
+      - id
+      - username
+      - role
+    MemberCreate:
+      type: object
+      additionalProperties: false
+      properties:
+        username:
+          type: string
+          minLength: 1
+      required:
+      - username
+    Task:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: integer
+          format: int64
+          minimum: 1
+        project_id:
+          type: integer
+          format: int64
+          minimum: 1
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+        description:
+          type: string
+          maxLength: 10000
+        reporter_id:
+          type: integer
+          format: int64
+          minimum: 1
+        assignee_id:
+          type: integer
+          format: int64
+          minimum: 1
+          nullable: true
+        priority:
+          type: string
+          enum:
+          - low
+          - medium
+          - high
+        status:
+          type: string
+          enum:
+          - todo
+          - in_progress
+          - review
+          - done
+        due_date:
+          type: string
+          format: date
+          pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}$
+          nullable: true
+          description: Календарная дата YYYY-MM-DD или null
+        created_at:
+          type: string
+          format: date-time
+          description: ISO 8601 с часовым поясом (UTC)
+        updated_at:
+          type: string
+          format: date-time
+          description: ISO 8601 с часовым поясом (UTC)
+      required:
+      - id
+      - project_id
+      - title
+      - description
+      - reporter_id
+      - assignee_id
+      - priority
+      - status
+      - due_date
+      - created_at
+      - updated_at
+    TaskCreate:
+      type: object
+      additionalProperties: false
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+        description:
+          type: string
+          maxLength: 10000
+          default: ''
+        priority:
+          type: string
+          enum:
+          - low
+          - medium
+          - high
+          default: medium
+        assignee_id:
+          type: integer
+          format: int64
+          minimum: 1
+          nullable: true
+          description: Участник того же проекта или null
+        due_date:
+          type: string
+          format: date
+          pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}$
+          nullable: true
+          description: Календарная дата YYYY-MM-DD или null
+      required:
+      - title
+    TaskUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+        description:
+          type: string
+          maxLength: 10000
+        priority:
+          type: string
+          enum:
+          - low
+          - medium
+          - high
+        assignee_id:
+          type: integer
+          format: int64
+          minimum: 1
+          nullable: true
+          description: Участник того же проекта; null снимает исполнителя
+        due_date:
+          type: string
+          format: date
+          pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}$
+          nullable: true
+          description: Календарная дата YYYY-MM-DD или null
+      minProperties: 1
+    Transition:
+      type: object
+      additionalProperties: false
+      properties:
+        status:
+          type: string
+          enum:
+          - todo
+          - in_progress
+          - review
+          - done
+      required:
+      - status
+    Comment:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: integer
+          format: int64
+          minimum: 1
+        task_id:
+          type: integer
+          format: int64
+          minimum: 1
+        author_id:
+          type: integer
+          format: int64
+          minimum: 1
+        text:
+          type: string
+          minLength: 1
+          maxLength: 2000
+        created_at:
+          type: string
+          format: date-time
+          description: ISO 8601 с часовым поясом (UTC)
+      required:
+      - id
+      - task_id
+      - author_id
+      - text
+      - created_at
+    CommentCreate:
+      type: object
+      additionalProperties: false
+      properties:
+        text:
+          type: string
+          minLength: 1
+          maxLength: 2000
+      required:
+      - text
+    ChangeValue:
+      oneOf:
+      - type: string
+        nullable: true
+      - type: integer
+      description: Строка (в том числе дата), ID пользователя или null
+    FieldChange:
+      type: object
+      additionalProperties: false
+      properties:
+        old:
+          $ref: '#/components/schemas/ChangeValue'
+        new:
+          $ref: '#/components/schemas/ChangeValue'
+      required:
+      - old
+      - new
+    TaskCreatedData:
+      type: object
+      additionalProperties: false
+      properties: {}
+      description: Пустой объект
+    TaskUpdatedData:
+      type: object
+      additionalProperties: false
+      properties:
+        changes:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/FieldChange'
+          description: 'Только реально изменённые поля: title, description, priority, assignee_id, due_date'
+      required:
+      - changes
+    StatusChangedData:
+      type: object
+      additionalProperties: false
+      properties:
+        from:
+          type: string
+          enum:
+          - todo
+          - in_progress
+          - review
+          - done
+        to:
+          type: string
+          enum:
+          - todo
+          - in_progress
+          - review
+          - done
+      required:
+      - from
+      - to
+    CommentAddedData:
+      type: object
+      additionalProperties: false
+      properties:
+        comment_id:
+          type: integer
+          format: int64
+          minimum: 1
+      required:
+      - comment_id
+    TaskEvent:
+      type: object
+      additionalProperties: false
+      properties:
+        id:
+          type: integer
+          format: int64
+          minimum: 1
+        task_id:
+          type: integer
+          format: int64
+          minimum: 1
+        actor_id:
+          type: integer
+          format: int64
+          minimum: 1
+        kind:
+          type: string
+          enum:
+          - task_created
+          - task_updated
+          - status_changed
+          - comment_added
+        data:
+          oneOf:
+          - $ref: '#/components/schemas/TaskCreatedData'
+          - $ref: '#/components/schemas/TaskUpdatedData'
+          - $ref: '#/components/schemas/StatusChangedData'
+          - $ref: '#/components/schemas/CommentAddedData'
+          description: '`task_created` → `{}`; `task_updated` → `{changes}`; `status_changed` → `{from, to}`; `comment_added`
+            → `{comment_id}`'
+        created_at:
+          type: string
+          format: date-time
+          description: ISO 8601 с часовым поясом (UTC)
+      required:
+      - id
+      - task_id
+      - actor_id
+      - kind
+      - data
+      - created_at
+    Summary:
+      type: object
+      additionalProperties: false
+      properties:
+        total:
+          type: integer
+          minimum: 0
+        by_status:
+          type: object
+          additionalProperties: false
+          properties:
+            todo:
+              type: integer
+              minimum: 0
+            in_progress:
+              type: integer
+              minimum: 0
+            review:
+              type: integer
+              minimum: 0
+            done:
+              type: integer
+              minimum: 0
+          required:
+          - todo
+          - in_progress
+          - review
+          - done
+        overdue:
+          type: integer
+          minimum: 0
+          description: Незавершённые задачи с дедлайном раньше сегодняшней даты (UTC)
+      required:
+      - total
+      - by_status
+      - overdue
+    ProjectPage:
+      type: object
+      additionalProperties: false
+      properties:
+        count:
+          type: integer
+          minimum: 0
+          description: Число записей после фильтров, до выделения страницы
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/Project'
+      required:
+      - count
+      - results
+    MemberPage:
+      type: object
+      additionalProperties: false
+      properties:
+        count:
+          type: integer
+          minimum: 0
+          description: Число записей после фильтров, до выделения страницы
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/Member'
+      required:
+      - count
+      - results
+    TaskPage:
+      type: object
+      additionalProperties: false
+      properties:
+        count:
+          type: integer
+          minimum: 0
+          description: Число записей после фильтров, до выделения страницы
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/Task'
+      required:
+      - count
+      - results
+    CommentPage:
+      type: object
+      additionalProperties: false
+      properties:
+        count:
+          type: integer
+          minimum: 0
+          description: Число записей после фильтров, до выделения страницы
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/Comment'
+      required:
+      - count
+      - results
+    TaskEventPage:
+      type: object
+      additionalProperties: false
+      properties:
+        count:
+          type: integer
+          minimum: 0
+          description: Число записей после фильтров, до выделения страницы
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/TaskEvent'
+      required:
+      - count
+      - results
+    Error400:
+      type: object
+      additionalProperties: false
+      properties:
+        error:
+          type: string
+          enum:
+          - invalid_json
+          - invalid_fields
+          - invalid_value
+          - invalid_query
+          - invalid_assignee
+          - invalid_password
+      required:
+      - error
+    Error401:
+      type: object
+      additionalProperties: false
+      properties:
+        error:
+          type: string
+          enum:
+          - authentication_required
+          - invalid_credentials
+      required:
+      - error
+    Error403:
+      type: object
+      additionalProperties: false
+      properties:
+        error:
+          type: string
+          enum:
+          - csrf_failed
+          - forbidden
+      required:
+      - error
+    Error404:
+      type: object
+      additionalProperties: false
+      properties:
+        error:
+          type: string
+          enum:
+          - not_found
+          - user_not_found
+      required:
+      - error
+    Error405:
+      type: object
+      additionalProperties: false
+      properties:
+        error:
+          type: string
+          enum:
+          - method_not_allowed
+      required:
+      - error
+    Error409:
+      type: object
+      additionalProperties: false
+      properties:
+        error:
+          type: string
+          enum:
+          - username_taken
+          - membership_exists
+          - owner_required
+          - member_in_use
+          - invalid_transition
+          - project_archived
+      required:
+      - error
+    Error415:
+      type: object
+      additionalProperties: false
+      properties:
+        error:
+          type: string
+          enum:
+          - unsupported_media_type
+      required:
+      - error
